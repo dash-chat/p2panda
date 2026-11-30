@@ -104,7 +104,7 @@ async fn nodes_on_one_store_each_process_their_own_space_messages() {
 
     let app = spawn_node(&credentials, &database.url()).await;
     let (space, app_subscription) = app
-        .create_space_with_id::<String>(Topic::random())
+        .create_space::<String>()
         .await
         .unwrap();
     let (mut app_processed, _) = watch(app_subscription);
@@ -152,7 +152,7 @@ async fn a_node_processes_a_message_following_ones_the_other_node_processed() {
 
     let app = spawn_node(&credentials, &database.url()).await;
     let (space, app_subscription) = app
-        .create_space_with_id::<String>(Topic::random())
+        .create_space::<String>()
         .await
         .unwrap();
     let (_app_processed, _) = watch(app_subscription);
