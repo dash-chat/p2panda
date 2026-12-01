@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 
 use p2panda_core::traits::{Digest, Provenance};
-use p2panda_core::{Hash, VerifyingKey};
+use p2panda_core::{Hash, Timestamp, VerifyingKey};
 
 use crate::message::SpacesArgs;
 
@@ -17,8 +17,13 @@ pub trait Forge<C> {
     fn verifying_key(&self) -> VerifyingKey;
 
     /// Forge and persist a new message.
+    ///
+    /// The message is dated with `timestamp` if one is given and with the current time otherwise.
+    /// A timestamp is only given when a message is published again which was first written at an
+    /// earlier point in time.
     fn forge(
         &self,
         args: SpacesArgs<C>,
+        timestamp: Option<Timestamp>,
     ) -> impl Future<Output = Result<Self::Message, Self::Error>>;
 }

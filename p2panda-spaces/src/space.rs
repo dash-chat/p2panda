@@ -9,7 +9,7 @@ use p2panda_auth::group::GroupMember;
 use p2panda_auth::traits::{Conditions, Operation};
 use p2panda_auth::validation::{VerifyClaimedWriteError, verify_claimed_write_access};
 use p2panda_core::traits::{Digest, ShortFormat};
-use p2panda_core::{SigningKey, VerifyingKey};
+use p2panda_core::{SigningKey, Timestamp, VerifyingKey};
 use p2panda_encryption::key_manager::KeyManagerState;
 use p2panda_encryption::key_registry::KeyRegistryState;
 use p2panda_encryption::traits::GroupMessage;
@@ -326,7 +326,7 @@ where
             };
 
             // Forge and persist the message.
-            ctx.forge(args).await?
+            ctx.forge(args, None).await?
         };
 
         // Update encryption dependencies.
@@ -764,7 +764,7 @@ where
                 direct_messages: vec![],
                 space_dependencies: space_dependencies.clone(),
             };
-            let space_message = ctx.forge(args).await?;
+            let space_message = ctx.forge(args, None).await?;
 
             space_y
                 .encryption_y
@@ -829,6 +829,27 @@ where
         &self,
         plaintext: &[u8],
     ) -> Result<(F::Message, Event<C>), SpaceError<F, C>> {
+        self.publish_inner(plaintext, None).await
+    }
+
+    /// Publish a message encrypted towards all current group members, dated with the given
+    /// timestamp instead of the current time.
+    ///
+    /// This is for publishing a message again which was first written at an earlier point in
+    /// time, for example because it could not be published back then.
+    pub async fn publish_at(
+        &self,
+        plaintext: &[u8],
+        timestamp: Timestamp,
+    ) -> Result<(F::Message, Event<C>), SpaceError<F, C>> {
+        self.publish_inner(plaintext, Some(timestamp)).await
+    }
+
+    async fn publish_inner(
+        &self,
+        plaintext: &[u8],
+        timestamp: Option<Timestamp>,
+    ) -> Result<(F::Message, Event<C>), SpaceError<F, C>> {
         let tx = self.manager.begin_write().await?;
 
         // Read.
@@ -837,7 +858,8 @@ where
 
         // Modify.
 
-        let (space_y, message, event) = Self::apply_publish(&tx.ctx, space_y, plaintext).await?;
+        let (space_y, message, event) =
+            Self::apply_publish(&tx.ctx, space_y, plaintext, timestamp).await?;
 
         // Write.
 
@@ -860,6 +882,7 @@ where
         ctx: &Context<'_, S, F>,
         mut space_y: SpaceState<C>,
         plaintext: &[u8],
+        timestamp: Option<Timestamp>,
     ) -> Result<(SpaceState<C>, F::Message, Event<C>), SpaceError<F, C>> {
         if !space_y.encryption_y.orderer.is_welcomed() {
             return Err(SpaceError::NotWelcomed(space_y.space_id));
@@ -897,7 +920,7 @@ where
         };
 
         // Forge message.
-        let message = ctx.forge(args).await?;
+        let message = ctx.forge(args, timestamp).await?;
 
         // Update dependencies.
         space_y

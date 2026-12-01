@@ -36,9 +36,9 @@ struct SecretData {
 mod spaces_api {
     use std::time::Duration;
 
-    use p2panda::Topic;
     use p2panda::spaces::InnerGroupEvent;
     use p2panda::streams::{StreamEvent, StreamFrom};
+    use p2panda::{Timestamp, Topic};
     use p2panda_auth::{Access, AccessLevel};
     use p2panda_core::test_utils::setup_logging;
     use p2panda_spaces::{MemberId, SpaceEvent};
@@ -497,6 +497,50 @@ mod spaces_api {
             assert_eq!(&message, operation.message());
             break;
         }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publish_at_timestamp() -> Result<(), Box<dyn std::error::Error>> {
+        setup_logging();
+
+        let swarm = Swarm::new();
+        let panda = swarm.spawn_node().await;
+
+        let (space, mut rx) = panda.create_space::<SecretData>().await?;
+
+        // A message written "long ago" is published with its original timestamp.
+        let written_at = Timestamp::new(1_000_000);
+        let message = SecretData {
+            title: "Old news".to_string(),
+            content: "Written long ago".to_string(),
+        };
+        let ready = space.publish_at(message.clone(), written_at).await?;
+        let hash = ready.hash();
+        assert!(ready.await.is_ok());
+
+        // A regular message is dated with the current time.
+        let ready = space.publish(message.clone()).await?;
+        assert!(ready.await.is_ok());
+
+        let mut timestamps = Vec::new();
+        while timestamps.len() < 2 {
+            let Some(event) = rx.next().await else {
+                panic!("unexpected stream closure");
+            };
+            let StreamEvent::Processed { operation, .. } = event else {
+                continue;
+            };
+            assert_eq!(&message, operation.message());
+            if timestamps.is_empty() {
+                assert_eq!(operation.id(), hash);
+            }
+            timestamps.push(operation.timestamp());
+        }
+
+        assert_eq!(timestamps[0], u64::from(written_at));
+        assert_ne!(timestamps[1], timestamps[0]);
 
         Ok(())
     }

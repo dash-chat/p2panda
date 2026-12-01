@@ -12,6 +12,8 @@ Highlights are marked with a pancake 🥞
 ### Added
 
 - node: Define `EventDelivery` traits and types [#1608](https://github.com/p2panda/p2panda/pull/1608)
+- node: Publish messages with a given timestamp via `publish_at` on spaces and topic streams
+- spaces: Optional timestamp argument in `Forge::forge` and `Space::publish_at`
 
 ### Fixed
 

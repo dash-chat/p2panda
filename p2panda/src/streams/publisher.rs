@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, Stream};
 use p2panda_core::cbor::{EncodeError, encode_cbor};
-use p2panda_core::{Hash, Topic};
+use p2panda_core::{Hash, Timestamp, Topic};
 use p2panda_net::sync::SyncHandle;
 use p2panda_net::utils::ShortFormat;
 use p2panda_sync::protocols::TopicLogSyncEvent;
@@ -141,20 +141,48 @@ where
         self.publish_inner(Some(message), false).await
     }
 
+    /// Publish a message into a topic stream, dated with the given timestamp instead of the
+    /// current time.
+    ///
+    /// This is for publishing a message again which was first written at an earlier point in
+    /// time, for example because it could not be published back then.
+    pub async fn publish_at(
+        &self,
+        message: M,
+        timestamp: Timestamp,
+    ) -> Result<PublishFuture, PublishError> {
+        let body_bytes = encode_cbor(&message)?;
+        self.publish_bytes(Some(body_bytes), false, Some(timestamp))
+            .await
+    }
+
     async fn publish_inner(
         &self,
         message: Option<M>,
         prune_flag: bool,
     ) -> Result<PublishFuture, PublishError> {
-        // Create, sign and persist operation with given payload.
-        let extensions = Extensions::builder(LogId::from_topic(self.topic()))
-            .prune_flag(prune_flag)
-            .build();
-
         let body_bytes = match message {
             Some(ref message) => Some(encode_cbor(&message)?),
             None => None,
         };
+
+        self.publish_bytes(body_bytes, prune_flag, None).await
+    }
+
+    /// Publish an already encoded message into a topic stream.
+    pub(crate) async fn publish_bytes(
+        &self,
+        body_bytes: Option<Vec<u8>>,
+        prune_flag: bool,
+        timestamp: Option<Timestamp>,
+    ) -> Result<PublishFuture, PublishError> {
+        // Create, sign and persist operation with given payload.
+        let mut builder =
+            Extensions::builder(LogId::from_topic(self.topic())).prune_flag(prune_flag);
+        if let Some(timestamp) = timestamp {
+            builder = builder.timestamp(timestamp);
+        }
+        let extensions = builder.build();
 
         let operation = self
             .forge

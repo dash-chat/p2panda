@@ -334,7 +334,7 @@ pub mod streams;
 #[doc(no_inline)]
 pub use p2panda_auth::AccessLevel;
 #[doc(no_inline)]
-pub use p2panda_core::{Cursor, Hash, SigningKey, Topic, VerifyingKey};
+pub use p2panda_core::{Cursor, Hash, SigningKey, Timestamp, Topic, VerifyingKey};
 #[doc(no_inline)]
 pub use p2panda_net::iroh_endpoint::{EndpointAddr, RelayUrl};
 #[doc(no_inline)]
