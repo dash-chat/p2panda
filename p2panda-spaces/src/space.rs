@@ -9,7 +9,9 @@ use p2panda_auth::group::GroupMember;
 use p2panda_auth::traits::{Conditions, Operation};
 use p2panda_auth::validation::{VerifyClaimedWriteError, verify_claimed_write_access};
 use p2panda_core::traits::{Digest, ShortFormat};
-use p2panda_core::{SigningKey, VerifyingKey};
+use p2panda_core::{SigningKey, Timestamp, VerifyingKey};
+use p2panda_encryption::crypto::xchacha20::{XAeadError, XAeadNonce};
+use p2panda_encryption::data_scheme::{GroupSecretId, decrypt_data};
 use p2panda_encryption::key_manager::KeyManagerState;
 use p2panda_encryption::key_registry::KeyRegistryState;
 use p2panda_encryption::traits::GroupMessage;
@@ -326,7 +328,7 @@ where
             };
 
             // Forge and persist the message.
-            ctx.forge(args).await?
+            ctx.forge(args, None).await?
         };
 
         // Update encryption dependencies.
@@ -764,7 +766,7 @@ where
                 direct_messages: vec![],
                 space_dependencies: space_dependencies.clone(),
             };
-            let space_message = ctx.forge(args).await?;
+            let space_message = ctx.forge(args, None).await?;
 
             space_y
                 .encryption_y
@@ -822,12 +824,58 @@ where
         Ok(members)
     }
 
+    /// Decrypt the ciphertext of an application message of this space once more.
+    ///
+    /// Application messages are decrypted when they are processed and their plaintext is handed
+    /// out with an event. This method is for reading a message again later, from its stored
+    /// ciphertext and the encryption arguments in its header. It does not change any state.
+    ///
+    /// Fails with [`SpaceError::UnknownSecret`] if we don't hold the group secret the message was
+    /// encrypted with, for example because we were not a member of the space at that time.
+    pub async fn decrypt(
+        &self,
+        group_secret_id: GroupSecretId,
+        nonce: XAeadNonce,
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, SpaceError<F, C>> {
+        let space_y = self.state().await?;
+
+        let Some(secret) = space_y.encryption_y.secrets.get(&group_secret_id) else {
+            return Err(SpaceError::UnknownSecret(self.id));
+        };
+
+        let plaintext = decrypt_data(ciphertext, secret, nonce)?;
+
+        Ok(plaintext)
+    }
+
     /// Publish a message encrypted towards all current group members.
     ///
     /// Persists resulting state and returns forged message.
     pub async fn publish(
         &self,
         plaintext: &[u8],
+    ) -> Result<(F::Message, Event<C>), SpaceError<F, C>> {
+        self.publish_inner(plaintext, None).await
+    }
+
+    /// Publish a message encrypted towards all current group members, dated with the given
+    /// timestamp instead of the current time.
+    ///
+    /// This is for publishing a message again which was first written at an earlier point in
+    /// time, for example because it could not be published back then.
+    pub async fn publish_at(
+        &self,
+        plaintext: &[u8],
+        timestamp: Timestamp,
+    ) -> Result<(F::Message, Event<C>), SpaceError<F, C>> {
+        self.publish_inner(plaintext, Some(timestamp)).await
+    }
+
+    async fn publish_inner(
+        &self,
+        plaintext: &[u8],
+        timestamp: Option<Timestamp>,
     ) -> Result<(F::Message, Event<C>), SpaceError<F, C>> {
         let tx = self.manager.begin_write().await?;
 
@@ -837,7 +885,8 @@ where
 
         // Modify.
 
-        let (space_y, message, event) = Self::apply_publish(&tx.ctx, space_y, plaintext).await?;
+        let (space_y, message, event) =
+            Self::apply_publish(&tx.ctx, space_y, plaintext, timestamp).await?;
 
         // Write.
 
@@ -860,6 +909,7 @@ where
         ctx: &Context<'_, S, F>,
         mut space_y: SpaceState<C>,
         plaintext: &[u8],
+        timestamp: Option<Timestamp>,
     ) -> Result<(SpaceState<C>, F::Message, Event<C>), SpaceError<F, C>> {
         if !space_y.encryption_y.orderer.is_welcomed() {
             return Err(SpaceError::NotWelcomed(space_y.space_id));
@@ -897,7 +947,7 @@ where
         };
 
         // Forge message.
-        let message = ctx.forge(args).await?;
+        let message = ctx.forge(args, timestamp).await?;
 
         // Update dependencies.
         space_y
@@ -1017,6 +1067,12 @@ where
 
     #[error("tried to publish when not a member of space {0}")]
     NotWelcomed(SpaceId),
+
+    #[error("missing group secret to decrypt message of space {0}")]
+    UnknownSecret(SpaceId),
+
+    #[error(transparent)]
+    Decrypt(#[from] XAeadError),
 
     #[error(transparent)]
     UnauthorizedWrite(#[from] VerifyClaimedWriteError),

@@ -113,6 +113,7 @@ pub mod logs;
 mod macros;
 pub mod operations;
 pub mod orderer;
+pub mod outbox;
 #[cfg(feature = "processor")]
 pub mod processor;
 #[cfg(feature = "spaces")]

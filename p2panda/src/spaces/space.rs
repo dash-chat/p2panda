@@ -11,6 +11,7 @@ use p2panda_auth::validation::{
 use p2panda_auth::{Access, AccessLevel};
 use p2panda_core::cbor::{EncodeError, encode_cbor};
 use p2panda_core::traits::ShortFormat;
+use p2panda_core::{Hash, Timestamp};
 use p2panda_spaces::{ActorId, MemberId, SpaceId};
 use p2panda_store::{SqliteError, SqliteStore};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use thiserror::Error;
 use crate::egress::{DispatchError, DispatchFuture, EgressHandle};
 use crate::spaces::is_group;
 use crate::spaces::message::SpacesMessage;
+use crate::spaces::outbox::Outbox;
 use crate::spaces::repair::{RepairCommandError, RepairTask};
 use crate::spaces::types::{
     InnerPendingSpace, InnerSpace, InnerSpaceError, SpacesEvent, SpacesManagerError,
@@ -31,6 +33,7 @@ pub(crate) fn spaces_stream<M>(
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
     rx: StreamSubscription<M>,
 ) -> (Space<M>, SpaceSubscription<M>)
@@ -43,6 +46,7 @@ where
             store,
             egress_handle,
             repair_task,
+            outbox,
             tx,
         },
         SpaceSubscription { rx },
@@ -55,6 +59,7 @@ pub(crate) fn pending_spaces_stream<M>(
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
     rx: StreamSubscription<M>,
 ) -> (PendingSpace<M>, SpaceSubscription<M>)
@@ -67,6 +72,7 @@ where
             store,
             egress_handle,
             repair_task,
+            outbox,
             tx,
         },
         SpaceSubscription { rx },
@@ -85,6 +91,7 @@ where
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
 }
 
@@ -104,8 +111,17 @@ where
             store: self.store,
             egress_handle: self.egress_handle,
             repair_task: self.repair_task,
+            outbox: self.outbox,
             tx: self.tx,
         })
+    }
+
+    /// Outbox of the space, to write messages before we've joined it.
+    ///
+    /// Messages wait in the outbox until we've been given write access to the space and are then
+    /// published automatically.
+    pub fn outbox(&self) -> &Outbox<M> {
+        &self.outbox
     }
 
     /// Gracefully close the space and any associated sync sessions.
@@ -257,6 +273,7 @@ where
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
 }
 
@@ -273,37 +290,51 @@ where
     ///  Every message published into a space can be decrypted by it's members.
     #[allow(clippy::result_large_err)]
     pub async fn publish(&self, message: M) -> Result<SpaceFuture, PublishSpaceError> {
-        let members = self.actors().await.map_err(Box::new)?;
-
-        can_write(self.inner.me(), &members).map_err(|err| PublishSpaceError::Validation {
-            space_id: self.id(),
-            err,
-        })?;
-
-        self.repair(None).await.map_err(Box::new)?;
-
         // TODO: We'll remove custom `M` types in the future, users will only provide bytes on this
         // level.
         let body_bytes = encode_cbor(&message)?;
+        self.publish_bytes(&body_bytes, None).await
+    }
 
-        // TODO: This should _not_ encrypt the message (yet), instead the processor will deal with
-        // it. The only thing we want from here is a marker that this will be encrypted.
-        //
-        // We could also handle this outside of p2panda-spaces, simply by coming up with an argument
-        // in the extensions for the spaces processor in p2panda-stream.
-        let (message, _) = self.inner.publish(&body_bytes).await.map_err(Box::new)?;
+    /// Publishes a message into the space, dated with the given timestamp instead of the current
+    /// time.
+    ///
+    /// This is for publishing a message again which was first written at an earlier point in
+    /// time, for example because it could not be published back then. The timestamp does not
+    /// change where the message is placed in the causal order of the space.
+    #[allow(clippy::result_large_err)]
+    pub async fn publish_at(
+        &self,
+        message: M,
+        timestamp: Timestamp,
+    ) -> Result<SpaceFuture, PublishSpaceError> {
+        let body_bytes = encode_cbor(&message)?;
+        self.publish_bytes(&body_bytes, Some(timestamp)).await
+    }
 
-        // We don't need to persist state or pass enriched events through the pipeline as the spaces
-        // processor can re-process this event.
-        let processed = self
-            .egress_handle
-            .dispatch(message.into_operation(), self.id().into())
-            .await;
+    /// Publishes an already encoded message into the space.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn publish_bytes(
+        &self,
+        body_bytes: &[u8],
+        timestamp: Option<Timestamp>,
+    ) -> Result<SpaceFuture, PublishSpaceError> {
+        publish_bytes(
+            &self.inner,
+            &self.egress_handle,
+            &self.repair_task,
+            body_bytes,
+            timestamp,
+        )
+        .await
+    }
 
-        Ok(SpaceFuture {
-            processed,
-            space_id: self.inner.id(),
-        })
+    /// Outbox of the space, holding messages which were written before we could publish them.
+    ///
+    /// Messages wait in the outbox until we've been given write access to the space and are then
+    /// published automatically.
+    pub fn outbox(&self) -> &Outbox<M> {
+        &self.outbox
     }
 
     /// Adds a member to the space with an associated access level.
@@ -493,6 +524,59 @@ where
     }
 }
 
+/// Publishes an already encoded message into a space.
+///
+/// The message is dated with `timestamp` if one is given and with the current time otherwise.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn publish_bytes(
+    inner: &InnerSpace,
+    egress_handle: &EgressHandle,
+    repair_task: &RepairTask,
+    body_bytes: &[u8],
+    timestamp: Option<Timestamp>,
+) -> Result<SpaceFuture, PublishSpaceError> {
+    let space_id = inner.id();
+
+    let actors: Vec<(MemberId, AccessLevel)> = inner
+        .actors()
+        .await
+        .map_err(|err| Box::new(SpaceActorsError::from(err)))?
+        .iter()
+        .map(|(actor, access)| (*actor, access.level))
+        .collect();
+
+    can_write(inner.me(), &actors)
+        .map_err(|err| PublishSpaceError::Validation { space_id, err })?;
+
+    repair_task
+        .repair_space(space_id)
+        .await
+        .map_err(|err| Box::new(RepairError::from(err)))?;
+
+    // TODO: This should _not_ encrypt the message (yet), instead the processor will deal with
+    // it. The only thing we want from here is a marker that this will be encrypted.
+    //
+    // We could also handle this outside of p2panda-spaces, simply by coming up with an argument
+    // in the extensions for the spaces processor in p2panda-stream.
+    let published = match timestamp {
+        Some(timestamp) => inner.publish_at(body_bytes, timestamp).await,
+        None => inner.publish(body_bytes).await,
+    };
+    let (message, _) = published.map_err(Box::new)?;
+    let operation = message.into_operation();
+    let hash = operation.hash;
+
+    // We don't need to persist state or pass enriched events through the pipeline as the spaces
+    // processor can re-process this event.
+    let processed = egress_handle.dispatch(operation, space_id.into()).await;
+
+    Ok(SpaceFuture {
+        processed,
+        space_id,
+        hash,
+    })
+}
+
 pub(crate) async fn dispatch_spaces_events(
     egress_handle: &EgressHandle,
     space_id: SpaceId,
@@ -548,12 +632,18 @@ where
 pub struct SpaceFuture {
     pub space_id: SpaceId,
     pub processed: DispatchFuture,
+    pub hash: Hash,
 }
 
 impl SpaceFuture {
     /// Returns the identifier (32-byte BLAKE3 hash) for the associated space.
     pub fn id(&self) -> SpaceId {
         self.space_id
+    }
+
+    /// Returns hash of the published operation.
+    pub fn hash(&self) -> Hash {
+        self.hash
     }
 }
 

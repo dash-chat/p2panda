@@ -13,7 +13,7 @@ use crate::event::{GroupEvent, SpaceEvent};
 use crate::group::Group;
 use crate::manager::{Manager, ManagerError};
 use crate::space::Space;
-use crate::utils::{is_member, is_secret_member};
+use crate::utils::{is_member, is_secret_member, is_writer};
 use crate::{AuthMessage, Forge, GroupId, MemberId, SpaceId, SpacesStoreState};
 
 #[derive(Debug)]
@@ -87,6 +87,33 @@ where
 
         // We've joined already.
         if !self.manager_ref.has_joined_space(id).await? {
+            waiter.await;
+        }
+
+        Ok(Space::new(self.manager_ref, id))
+    }
+
+    /// Wait until we joined the space with write access or higher, allowing us to publish
+    /// application messages.
+    ///
+    /// This never resolves if we're never given write access, consider wrapping it in a timeout.
+    pub async fn writable(self) -> Result<Space<S, F, C>, ManagerError<F, C>> {
+        let id = self.id;
+        let me = self.manager_ref.id();
+
+        // Subscribe _before_ checking the store, otherwise we might miss a notification.
+        let waiter = self.manager_ref.waiters().spaces.wait_for(move |event| {
+            matches!(
+                event,
+                SpaceEvent::Created { space_id, context, .. }
+                    | SpaceEvent::Added { space_id, context, .. }
+                    | SpaceEvent::Promoted { space_id, context, .. }
+                    if *space_id == id && is_writer(&context.members, me)
+            )
+        });
+
+        // We can write already.
+        if !self.manager_ref.can_write_space(id).await? {
             waiter.await;
         }
 

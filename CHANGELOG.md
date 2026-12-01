@@ -12,6 +12,13 @@ Highlights are marked with a pancake 🥞
 ### Added
 
 - node: Define `EventDelivery` traits and types [#1608](https://github.com/p2panda/p2panda/pull/1608)
+- node: Publish messages with a given timestamp via `publish_at` on spaces and topic streams
+- spaces: Optional timestamp argument in `Forge::forge` and `Space::publish_at`
+- node: Outbox to write messages into a space before joining it, published once write access is given
+- spaces: Wait for write access to a space with `PendingSpace::writable`
+- store: `OutboxStore` to persist messages until they can be published
+- node: Replay the messages of an own log onto another topic stream or space with `Node::replay_log`
+- spaces: Decrypt a stored application message again with `Space::decrypt`
 
 ### Fixed
 

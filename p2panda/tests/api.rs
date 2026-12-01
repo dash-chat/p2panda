@@ -57,7 +57,7 @@ mod api {
     use mock_instant::thread_local::MockClock;
     use p2panda::operation::{Extensions, LogId};
     use p2panda::streams::{EphemeralMessage, ProcessedOperation, StreamEvent, SystemEvent};
-    use p2panda::{Credentials, Topic};
+    use p2panda::{Credentials, Timestamp, Topic};
     use p2panda_core::cbor::encode_cbor;
     use p2panda_core::test_utils::{TestLog, setup_logging};
     use p2panda_net::discovery::DiscoveryEvent;
@@ -127,6 +127,27 @@ mod api {
 
         // Icebear received the message before panda.
         assert!(icebears_received_msg.timestamp() < pandas_received_msg.timestamp())
+    }
+
+    #[tokio::test]
+    async fn publish_at_timestamp() {
+        setup_logging();
+
+        let panda = spawn_node(Topic::random().into()).await;
+        let (tx, mut rx) = panda.stream::<String>(Topic::random()).await.unwrap();
+
+        // A message written "long ago" is published with its original timestamp.
+        let written_at = Timestamp::new(1_000_000);
+        let published = tx.publish_at("Old news".into(), written_at).await.unwrap();
+
+        while let Some(event) = rx.next().await {
+            if let StreamEvent::Processed { operation, .. } = event {
+                assert_eq!(operation.id(), published.hash());
+                assert_eq!(operation.message(), &"Old news".to_string());
+                assert_eq!(operation.timestamp(), u64::from(written_at));
+                break;
+            }
+        }
     }
 
     #[tokio::test]
