@@ -62,6 +62,11 @@ pub struct NodeInfo {
     ///
     /// If `None` then no information was received and we can't connect yet.
     pub transports: Option<TransportInfo>,
+
+    /// Addresses we were given through a side-channel, kept next to the ones the node announced
+    /// itself in `transports`: the node can be reached on either.
+    #[serde(default)]
+    pub trusted_transports: Option<TrustedTransportInfo>,
 }
 
 impl NodeInfo {
@@ -71,6 +76,7 @@ impl NodeInfo {
             node_id,
             bootstrap: false,
             transports: None,
+            trusted_transports: None,
             metrics: NodeMetrics::default(),
         }
     }
@@ -81,28 +87,42 @@ impl NodeInfo {
         self
     }
 
-    /// Updates transport info for a node if it is newer ("last-write wins" principle).
+    /// Updates transport info for a node if it is newer ("last-write wins" principle) than what
+    /// we hold of its kind: what the node announced itself, or what a side-channel gave us.
     ///
-    /// Returns true if given transport info is newer than the current one.
+    /// Returns true if the given transport info was taken.
     pub fn update_transports(&mut self, other: TransportInfo) -> Result<bool, NodeInfoError> {
         other.verify(&self.node_id)?;
 
-        // Choose "latest" info by checking timestamp if given.
-        let mut is_newer = false;
-        match self.transports.as_ref() {
-            None => {
-                is_newer = true;
-                self.transports = Some(other)
+        match (self.transports.take(), other) {
+            // A node announces the addresses it has when it signs, which says nothing about the
+            // ones a side-channel gave us, whichever came first.
+            (Some(TransportInfo::Trusted(current)), other @ TransportInfo::Authenticated(_)) => {
+                self.trusted_transports = Some(current);
+                self.transports = Some(other);
+                Ok(true)
             }
-            Some(current) => {
-                if other.timestamp() > current.timestamp() {
-                    self.transports = Some(other);
-                    is_newer = true;
+            (Some(current @ TransportInfo::Authenticated(_)), TransportInfo::Trusted(other)) => {
+                self.transports = Some(current);
+                let is_newer = self
+                    .trusted_transports
+                    .as_ref()
+                    .is_none_or(|current| other.timestamp() > current.timestamp());
+                if is_newer {
+                    self.trusted_transports = Some(other);
                 }
+                Ok(is_newer)
+            }
+            (Some(current), other) => {
+                let is_newer = other.timestamp() > current.timestamp();
+                self.transports = Some(if is_newer { other } else { current });
+                Ok(is_newer)
+            }
+            (None, other) => {
+                self.transports = Some(other);
+                Ok(true)
             }
         }
-
-        Ok(is_newer)
     }
 
     /// Checks authenticity of associated transport information.
@@ -118,19 +138,26 @@ impl TryFrom<NodeInfo> for iroh_base::EndpointAddr {
     type Error = NodeInfoError;
 
     fn try_from(node_info: NodeInfo) -> Result<Self, Self::Error> {
-        let Some(transports) = node_info.transports else {
-            return Err(NodeInfoError::MissingTransportAddresses);
-        };
-
-        transports
-            .addresses()
+        let announced = node_info
+            .transports
             .iter()
-            .find_map(|address| match address {
+            .flat_map(|info| info.addresses());
+        let trusted = node_info
+            .trusted_transports
+            .iter()
+            .flat_map(|info| info.addresses());
+
+        announced
+            .chain(trusted)
+            .filter_map(|address| match address {
                 TransportAddress::Iroh(endpoint_addr) => Some(endpoint_addr),
                 #[allow(unreachable_patterns)]
                 _ => None,
             })
-            .cloned()
+            .reduce(|mut merged, endpoint_addr| {
+                merged.addrs.extend(endpoint_addr.addrs);
+                merged
+            })
             .ok_or(NodeInfoError::MissingTransportAddresses)
     }
 }
@@ -144,6 +171,7 @@ impl From<iroh_base::EndpointAddr> for NodeInfo {
             node_id,
             bootstrap: false,
             transports: Some(transports),
+            trusted_transports: None,
             metrics: NodeMetrics::default(),
         }
     }
@@ -711,6 +739,7 @@ pub enum NodeInfoError {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
     use std::time::Duration;
 
     use mock_instant::thread_local::MockClock;
@@ -719,7 +748,8 @@ mod tests {
     use crate::addrs::NodeTransportInfo;
 
     use super::{
-        AuthenticatedTransportInfo, NodeInfo, NodeMetrics, TransportAddress, UnsignedTransportInfo,
+        AuthenticatedTransportInfo, NodeInfo, NodeMetrics, TransportAddress, TransportInfo,
+        TrustedTransportInfo, UnsignedTransportInfo,
     };
 
     #[test]
@@ -787,6 +817,7 @@ mod tests {
             node_id: node_id_2,
             bootstrap: false,
             transports: None,
+            trusted_transports: None,
             metrics: NodeMetrics::default(),
         };
         assert!(node_info.verify().is_ok());
@@ -827,6 +858,7 @@ mod tests {
             node_id: node_id_1,
             bootstrap: true,
             transports: None,
+            trusted_transports: None,
             metrics: NodeMetrics::default(),
         };
         assert!(node_info.verify().is_ok());
@@ -839,6 +871,74 @@ mod tests {
     }
 
     #[test]
+    fn announced_and_trusted_addresses_are_both_dialed_whichever_came_first() {
+        let signing_key = SigningKey::generate();
+        let node_id = signing_key.verifying_key();
+        let lan_address: SocketAddr = "192.168.1.7:4000".parse().unwrap();
+        let relay_url: iroh_base::RelayUrl = "https://my.relay.net".parse().unwrap();
+
+        let announced = {
+            let mut unsigned = UnsignedTransportInfo::new();
+            unsigned.add_addr(TransportAddress::from_iroh(node_id, None, [lan_address]));
+            unsigned.timestamp = 1.into();
+            unsigned.sign(&signing_key).unwrap()
+        };
+        let trusted = {
+            let mut trusted = TrustedTransportInfo::from_addrs([TransportAddress::from_iroh(
+                node_id,
+                Some(relay_url.clone()),
+                [],
+            )]);
+            trusted.timestamp = 2.into();
+            trusted
+        };
+
+        for infos in [
+            [trusted.clone().into(), announced.clone().into()],
+            [announced.into(), trusted.into()],
+        ] {
+            let mut node_info = NodeInfo::new(node_id);
+            for info in infos {
+                let info: TransportInfo = info;
+                assert!(node_info.update_transports(info).unwrap());
+            }
+
+            let endpoint_addr = iroh_base::EndpointAddr::try_from(node_info).unwrap();
+            assert_eq!(
+                endpoint_addr.addrs,
+                [
+                    iroh_base::TransportAddr::Ip(lan_address),
+                    iroh_base::TransportAddr::Relay(relay_url.clone()),
+                ]
+                .into()
+            );
+        }
+    }
+
+    #[test]
+    fn node_info_stored_before_trusted_transports_existed_still_decodes() {
+        #[derive(serde::Serialize)]
+        struct StoredNodeInfo {
+            node_id: crate::NodeId,
+            bootstrap: bool,
+            metrics: NodeMetrics,
+            transports: Option<TransportInfo>,
+        }
+
+        let node_id = SigningKey::generate().verifying_key();
+        let stored = p2panda_core::cbor::encode_cbor(&StoredNodeInfo {
+            node_id,
+            bootstrap: true,
+            metrics: NodeMetrics::default(),
+            transports: None,
+        })
+        .unwrap();
+
+        let node_info: NodeInfo = p2panda_core::cbor::decode_cbor(&stored[..]).unwrap();
+        assert_eq!(node_info, NodeInfo::new(node_id).bootstrap());
+    }
+
+    #[test]
     fn stale_nodes() {
         let signing_key = SigningKey::generate();
         let node_id = signing_key.verifying_key();
@@ -847,6 +947,7 @@ mod tests {
             node_id,
             bootstrap: true,
             transports: None,
+            trusted_transports: None,
             metrics: NodeMetrics::default(),
         };
 

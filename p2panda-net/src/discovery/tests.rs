@@ -40,10 +40,9 @@ async fn smoke_test() {
     alice_session_ended.await.unwrap();
     bob_session_ended.await.unwrap();
 
-    // Alice didn't learn about new transport info for Bob; the node info she
-    // added manually was already the "latest".
+    // Alice learned what Bob announces himself, next to the node info she added manually.
     let alice_metrics = alice.discovery.metrics().await.unwrap();
-    assert_eq!(alice_metrics.newly_learned_transport_infos, 0);
+    assert_eq!(alice_metrics.newly_learned_transport_infos, 1);
 
     // Bob learned of Alice.
     let bob_metrics = bob.discovery.metrics().await.unwrap();
