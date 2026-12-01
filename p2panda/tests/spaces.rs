@@ -1911,3 +1911,185 @@ mod messages {
         Ok(())
     }
 }
+
+mod spaces_outbox {
+    use std::time::Duration;
+
+    use p2panda::Timestamp;
+    use p2panda::streams::StreamEvent;
+    use p2panda_auth::AccessLevel;
+    use p2panda_core::test_utils::setup_logging;
+    use tokio_stream::StreamExt;
+
+    use super::{SecretData, Swarm};
+
+    fn message(content: &str) -> SecretData {
+        SecretData {
+            title: "Written before joining".to_string(),
+            content: content.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_after_given_write_access() -> Result<(), Box<dyn std::error::Error>> {
+        setup_logging();
+
+        let swarm = Swarm::new();
+
+        let panda = swarm.spawn_node().await;
+        let penguin = swarm.spawn_node().await;
+
+        // Panda creates a space, penguin subscribes to it without being a member yet.
+        let (panda_space, mut panda_rx) = panda.create_space::<SecretData>().await?;
+        let (penguin_pending, _penguin_rx) = penguin.space::<SecretData>(panda_space.id()).await?;
+
+        // Penguin already writes messages into the space. They can't be published yet and wait
+        // in the outbox.
+        let outbox = penguin_pending.outbox();
+        let mut published = outbox.published();
+
+        let written_at = Timestamp::new(1_000_000);
+        let id_1 = outbox.queue_at(message("first"), written_at).await?;
+        let id_2 = outbox
+            .queue_at(message("second"), Timestamp::new(2_000_000))
+            .await?;
+
+        let waiting = outbox.messages().await?;
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0].id, id_1);
+        assert_eq!(waiting[0].timestamp, written_at);
+        assert_eq!(waiting[1].id, id_2);
+
+        // Panda adds penguin with read access only as soon as they've seen their key bundle.
+        while let Some(event) = panda_rx.next().await {
+            if let StreamEvent::Member(member) = event
+                && member == penguin.id()
+            {
+                break;
+            };
+        }
+        panda_space.add(penguin.id(), AccessLevel::Read).await?;
+
+        // Penguin joined the space, but is not allowed to write yet. The messages keep waiting.
+        let penguin_space = penguin_pending.joined().await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(penguin_space.outbox().messages().await?.len(), 2);
+
+        // With write access the messages are finally published, in the order they were written.
+        panda_space
+            .promote(penguin.id(), AccessLevel::Write)
+            .await?;
+
+        let published_1 = published.next().await.expect("first message published");
+        assert_eq!(published_1.id, id_1);
+        let published_2 = published.next().await.expect("second message published");
+        assert_eq!(published_2.id, id_2);
+        assert!(penguin_space.outbox().messages().await?.is_empty());
+
+        // Panda receives both messages, dated with the time they were written.
+        let mut received = Vec::new();
+        while received.len() < 2 {
+            let Some(event) = panda_rx.next().await else {
+                panic!("unexpected stream closure");
+            };
+            let StreamEvent::Processed { operation, .. } = event else {
+                continue;
+            };
+            assert_eq!(operation.author(), penguin.id());
+            received.push((
+                operation.id(),
+                operation.timestamp(),
+                operation.message().clone(),
+            ));
+        }
+
+        assert_eq!(
+            received,
+            vec![
+                (published_1.hash, 1_000_000, message("first")),
+                (published_2.hash, 2_000_000, message("second")),
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn persisted_and_discarded() -> Result<(), Box<dyn std::error::Error>> {
+        setup_logging();
+
+        let swarm = Swarm::new();
+
+        let panda = swarm.spawn_node().await;
+        let penguin = swarm.spawn_node().await;
+
+        let (panda_space, mut panda_rx) = panda.create_space::<SecretData>().await?;
+        let space_id = panda_space.id();
+
+        // Penguin writes messages before joining and then closes the space again.
+        let (id_1, id_2) = {
+            let (penguin_pending, penguin_rx) = penguin.space::<SecretData>(space_id).await?;
+            let outbox = penguin_pending.outbox();
+            let id_1 = outbox
+                .queue_at(message("kept"), Timestamp::new(1_000_000))
+                .await?;
+            let id_2 = outbox
+                .queue_at(message("discarded"), Timestamp::new(2_000_000))
+                .await?;
+            penguin_pending.close().await?;
+            drop(penguin_rx);
+            (id_1, id_2)
+        };
+
+        // The messages are still there when subscribing again.
+        let (penguin_pending, _penguin_rx) = penguin.space::<SecretData>(space_id).await?;
+        let outbox = penguin_pending.outbox();
+        assert_eq!(outbox.messages().await?.len(), 2);
+
+        // One of them is taken back before it got published.
+        assert!(outbox.discard(id_2).await?);
+        assert!(!outbox.discard(id_2).await?);
+
+        let mut published = outbox.published();
+
+        while let Some(event) = panda_rx.next().await {
+            if let StreamEvent::Member(member) = event
+                && member == penguin.id()
+            {
+                break;
+            };
+        }
+        panda_space.add(penguin.id(), AccessLevel::Write).await?;
+
+        let published_1 = published.next().await.expect("message published");
+        assert_eq!(published_1.id, id_1);
+
+        // Messages which are written after joining are published as well, right away.
+        let id_3 = outbox.queue(message("late")).await?;
+        let published_3 = published.next().await.expect("message published");
+        assert_eq!(published_3.id, id_3);
+        assert!(outbox.messages().await?.is_empty());
+
+        // Panda only receives the messages which were not discarded.
+        let mut received = Vec::new();
+        while received.len() < 2 {
+            let Some(event) = panda_rx.next().await else {
+                panic!("unexpected stream closure");
+            };
+            let StreamEvent::Processed { operation, .. } = event else {
+                continue;
+            };
+            received.push((operation.id(), operation.message().clone()));
+        }
+
+        assert_eq!(
+            received,
+            vec![
+                (published_1.hash, message("kept")),
+                (published_3.hash, message("late")),
+            ]
+        );
+
+        Ok(())
+    }
+}

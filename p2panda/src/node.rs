@@ -27,7 +27,7 @@ use crate::network::{Network, NetworkConfig, NetworkError};
 use crate::spaces::repair::{RepairCommandError, RepairTask};
 use crate::spaces::types::{NoBody, SpacesManager, SpacesManagerError};
 use crate::spaces::{
-    AccessLevel, ActorId, Group, GroupSubscription, KeyBundleTask, Member, MemberError,
+    AccessLevel, ActorId, Group, GroupSubscription, KeyBundleTask, Member, MemberError, Outbox,
     PendingGroup, PendingMember, PendingSpace, Space, SpaceSubscription, SyncAuthoriserHook,
     actor_to_topic, dispatch_spaces_events, group_stream, is_group, member_log_id,
     pending_group_stream, pending_spaces_stream, spaces_manager, spaces_stream, to_initial_members,
@@ -668,11 +668,21 @@ impl Node {
         // space arrived since the last subscription.
         self.repair_task.repair_all().await?;
 
+        // Publish messages which were written before we've joined the space, as soon as we can.
+        let outbox = Outbox::spawn(
+            space_id,
+            self.spaces_manager.clone(),
+            self.store.clone(),
+            egress_handle.clone(),
+            self.repair_task.clone(),
+        );
+
         Ok(pending_spaces_stream::<M>(
             inner,
             self.store.clone(),
             egress_handle,
             self.repair_task.clone(),
+            outbox,
             tx,
             rx,
         ))
@@ -732,11 +742,20 @@ impl Node {
 
         dispatch_spaces_events(&egress_handle, space_id, output.messages).await?;
 
+        let outbox = Outbox::spawn(
+            space_id,
+            self.spaces_manager.clone(),
+            self.store.clone(),
+            egress_handle.clone(),
+            self.repair_task.clone(),
+        );
+
         let (space, rx) = spaces_stream::<M>(
             inner,
             self.store.clone(),
             egress_handle,
             self.repair_task.clone(),
+            outbox,
             tx,
             rx,
         );

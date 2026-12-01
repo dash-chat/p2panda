@@ -50,6 +50,14 @@ pub(crate) fn is_secret_member<C>(members: &[(ActorId, Access<C>)], member: Acto
         .any(|(id, access)| *id == member && !access.is_pull())
 }
 
+/// Returns `true` if the given member has write access or higher, meaning they can publish
+/// application messages.
+pub(crate) fn is_writer<C>(members: &[(ActorId, Access<C>)], member: ActorId) -> bool {
+    members
+        .iter()
+        .any(|(id, access)| *id == member && (access.is_write() || access.is_manage()))
+}
+
 pub(crate) fn secret_members<C>(members: &[(ActorId, Access<C>)]) -> Vec<ActorId> {
     let mut members: Vec<ActorId> = members
         .iter()

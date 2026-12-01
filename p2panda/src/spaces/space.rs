@@ -20,6 +20,7 @@ use thiserror::Error;
 use crate::egress::{DispatchError, DispatchFuture, EgressHandle};
 use crate::spaces::is_group;
 use crate::spaces::message::SpacesMessage;
+use crate::spaces::outbox::Outbox;
 use crate::spaces::repair::{RepairCommandError, RepairTask};
 use crate::spaces::types::{
     InnerPendingSpace, InnerSpace, InnerSpaceError, SpacesEvent, SpacesManagerError,
@@ -32,6 +33,7 @@ pub(crate) fn spaces_stream<M>(
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
     rx: StreamSubscription<M>,
 ) -> (Space<M>, SpaceSubscription<M>)
@@ -44,6 +46,7 @@ where
             store,
             egress_handle,
             repair_task,
+            outbox,
             tx,
         },
         SpaceSubscription { rx },
@@ -56,6 +59,7 @@ pub(crate) fn pending_spaces_stream<M>(
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
     rx: StreamSubscription<M>,
 ) -> (PendingSpace<M>, SpaceSubscription<M>)
@@ -68,6 +72,7 @@ where
             store,
             egress_handle,
             repair_task,
+            outbox,
             tx,
         },
         SpaceSubscription { rx },
@@ -86,6 +91,7 @@ where
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
 }
 
@@ -105,8 +111,17 @@ where
             store: self.store,
             egress_handle: self.egress_handle,
             repair_task: self.repair_task,
+            outbox: self.outbox,
             tx: self.tx,
         })
+    }
+
+    /// Outbox of the space, to write messages before we've joined it.
+    ///
+    /// Messages wait in the outbox until we've been given write access to the space and are then
+    /// published automatically.
+    pub fn outbox(&self) -> &Outbox<M> {
+        &self.outbox
     }
 
     /// Gracefully close the space and any associated sync sessions.
@@ -258,6 +273,7 @@ where
     store: SqliteStore,
     egress_handle: EgressHandle,
     repair_task: RepairTask,
+    outbox: Outbox<M>,
     tx: StreamPublisher<M>,
 }
 
@@ -303,40 +319,22 @@ where
         body_bytes: &[u8],
         timestamp: Option<Timestamp>,
     ) -> Result<SpaceFuture, PublishSpaceError> {
-        let members = self.actors().await.map_err(Box::new)?;
+        publish_bytes(
+            &self.inner,
+            &self.egress_handle,
+            &self.repair_task,
+            body_bytes,
+            timestamp,
+        )
+        .await
+    }
 
-        can_write(self.inner.me(), &members).map_err(|err| PublishSpaceError::Validation {
-            space_id: self.id(),
-            err,
-        })?;
-
-        self.repair(None).await.map_err(Box::new)?;
-
-        // TODO: This should _not_ encrypt the message (yet), instead the processor will deal with
-        // it. The only thing we want from here is a marker that this will be encrypted.
-        //
-        // We could also handle this outside of p2panda-spaces, simply by coming up with an argument
-        // in the extensions for the spaces processor in p2panda-stream.
-        let published = match timestamp {
-            Some(timestamp) => self.inner.publish_at(body_bytes, timestamp).await,
-            None => self.inner.publish(body_bytes).await,
-        };
-        let (message, _) = published.map_err(Box::new)?;
-        let operation = message.into_operation();
-        let hash = operation.hash;
-
-        // We don't need to persist state or pass enriched events through the pipeline as the spaces
-        // processor can re-process this event.
-        let processed = self
-            .egress_handle
-            .dispatch(operation, self.id().into())
-            .await;
-
-        Ok(SpaceFuture {
-            processed,
-            space_id: self.inner.id(),
-            hash,
-        })
+    /// Outbox of the space, holding messages which were written before we could publish them.
+    ///
+    /// Messages wait in the outbox until we've been given write access to the space and are then
+    /// published automatically.
+    pub fn outbox(&self) -> &Outbox<M> {
+        &self.outbox
     }
 
     /// Adds a member to the space with an associated access level.
@@ -524,6 +522,59 @@ where
     pub async fn close(self) -> Result<(), CloseError> {
         self.tx.close().await
     }
+}
+
+/// Publishes an already encoded message into a space.
+///
+/// The message is dated with `timestamp` if one is given and with the current time otherwise.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn publish_bytes(
+    inner: &InnerSpace,
+    egress_handle: &EgressHandle,
+    repair_task: &RepairTask,
+    body_bytes: &[u8],
+    timestamp: Option<Timestamp>,
+) -> Result<SpaceFuture, PublishSpaceError> {
+    let space_id = inner.id();
+
+    let actors: Vec<(MemberId, AccessLevel)> = inner
+        .actors()
+        .await
+        .map_err(|err| Box::new(SpaceActorsError::from(err)))?
+        .iter()
+        .map(|(actor, access)| (*actor, access.level))
+        .collect();
+
+    can_write(inner.me(), &actors)
+        .map_err(|err| PublishSpaceError::Validation { space_id, err })?;
+
+    repair_task
+        .repair_space(space_id)
+        .await
+        .map_err(|err| Box::new(RepairError::from(err)))?;
+
+    // TODO: This should _not_ encrypt the message (yet), instead the processor will deal with
+    // it. The only thing we want from here is a marker that this will be encrypted.
+    //
+    // We could also handle this outside of p2panda-spaces, simply by coming up with an argument
+    // in the extensions for the spaces processor in p2panda-stream.
+    let published = match timestamp {
+        Some(timestamp) => inner.publish_at(body_bytes, timestamp).await,
+        None => inner.publish(body_bytes).await,
+    };
+    let (message, _) = published.map_err(Box::new)?;
+    let operation = message.into_operation();
+    let hash = operation.hash;
+
+    // We don't need to persist state or pass enriched events through the pipeline as the spaces
+    // processor can re-process this event.
+    let processed = egress_handle.dispatch(operation, space_id.into()).await;
+
+    Ok(SpaceFuture {
+        processed,
+        space_id,
+        hash,
+    })
 }
 
 pub(crate) async fn dispatch_spaces_events(

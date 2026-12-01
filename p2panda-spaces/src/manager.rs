@@ -32,7 +32,7 @@ use crate::space::{Space, SpaceError, SpaceOutput};
 use crate::store::{
     SpaceState, SpacesStoreState, StateChanges, StateError, StateReader, StateTransaction,
 };
-use crate::utils::{is_member, is_secret_member, removed_space_members};
+use crate::utils::{is_member, is_secret_member, is_writer, removed_space_members};
 use crate::waiters::EventWaiters;
 use crate::{
     ActorId, Config, Credentials, GroupId, MemberId, PendingGroup, PendingMember, PendingSpace,
@@ -324,6 +324,21 @@ where
 
         let members = space_y.groups_y.members(space_y.group_id);
         Ok(is_secret_member(&members, self.id()))
+    }
+
+    /// Returns `true` if we are currently a member of the space with "write" access or higher.
+    pub async fn can_write_space(
+        &self,
+        id: impl Into<SpaceId>,
+    ) -> Result<bool, ManagerError<F, C>> {
+        let id = id.into();
+
+        let Some(space_y) = self.read().space_state(&id).await? else {
+            return Ok(false);
+        };
+
+        let members = space_y.groups_y.members(space_y.group_id);
+        Ok(is_writer(&members, self.id()))
     }
 
     /// Returns `true` if the space is known.
