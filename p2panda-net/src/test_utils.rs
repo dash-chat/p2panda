@@ -46,6 +46,7 @@ impl ApplicationArguments {
             node_id: self.verifying_key,
             bootstrap: false,
             transports: Some(transport_info.into()),
+            trusted_transports: None,
             metrics: NodeMetrics::default(),
         }
     }

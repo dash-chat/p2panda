@@ -486,6 +486,7 @@ mod tests {
             NodeInfo {
                 node_id: args.verifying_key.clone(),
                 bootstrap: false,
+                trusted_transports: None,
                 transports: Some({
                     let mut unsigned = UnsignedTransportInfo::new();
                     unsigned.add_addr(TransportAddress::from_iroh(
