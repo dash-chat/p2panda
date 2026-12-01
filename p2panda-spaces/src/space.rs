@@ -10,6 +10,8 @@ use p2panda_auth::traits::{Conditions, Operation};
 use p2panda_auth::validation::{VerifyClaimedWriteError, verify_claimed_write_access};
 use p2panda_core::traits::{Digest, ShortFormat};
 use p2panda_core::{SigningKey, Timestamp, VerifyingKey};
+use p2panda_encryption::crypto::xchacha20::{XAeadError, XAeadNonce};
+use p2panda_encryption::data_scheme::{GroupSecretId, decrypt_data};
 use p2panda_encryption::key_manager::KeyManagerState;
 use p2panda_encryption::key_registry::KeyRegistryState;
 use p2panda_encryption::traits::GroupMessage;
@@ -822,6 +824,31 @@ where
         Ok(members)
     }
 
+    /// Decrypt the ciphertext of an application message of this space once more.
+    ///
+    /// Application messages are decrypted when they are processed and their plaintext is handed
+    /// out with an event. This method is for reading a message again later, from its stored
+    /// ciphertext and the encryption arguments in its header. It does not change any state.
+    ///
+    /// Fails with [`SpaceError::UnknownSecret`] if we don't hold the group secret the message was
+    /// encrypted with, for example because we were not a member of the space at that time.
+    pub async fn decrypt(
+        &self,
+        group_secret_id: GroupSecretId,
+        nonce: XAeadNonce,
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, SpaceError<F, C>> {
+        let space_y = self.state().await?;
+
+        let Some(secret) = space_y.encryption_y.secrets.get(&group_secret_id) else {
+            return Err(SpaceError::UnknownSecret(self.id));
+        };
+
+        let plaintext = decrypt_data(ciphertext, secret, nonce)?;
+
+        Ok(plaintext)
+    }
+
     /// Publish a message encrypted towards all current group members.
     ///
     /// Persists resulting state and returns forged message.
@@ -1040,6 +1067,12 @@ where
 
     #[error("tried to publish when not a member of space {0}")]
     NotWelcomed(SpaceId),
+
+    #[error("missing group secret to decrypt message of space {0}")]
+    UnknownSecret(SpaceId),
+
+    #[error(transparent)]
+    Decrypt(#[from] XAeadError),
 
     #[error(transparent)]
     UnauthorizedWrite(#[from] VerifyClaimedWriteError),

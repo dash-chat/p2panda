@@ -24,7 +24,7 @@ pub use p2panda_spaces::manager::ManagerError;
 pub use p2panda_spaces::{ActorId, GroupContext, GroupId, MemberId, SpaceContext, SpaceId};
 
 pub(crate) use authoriser::SyncAuthoriserHook;
-pub(crate) use forge::member_log_id;
+pub(crate) use forge::{application_log_id, member_log_id};
 pub use group::{
     AddGroupMemberError, Group, GroupActorsError, GroupMembersError, GroupSubscription,
     PendingGroup, RemoveGroupMemberError,

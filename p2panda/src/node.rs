@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::sync::Mutex;
 
 use futures_util::Stream;
-use p2panda_core::Topic;
+use p2panda_core::{SeqNum, Topic};
 use p2panda_net::iroh_endpoint::RelayUrl;
 use p2panda_net::sync::authoriser::SyncBlockList;
 use p2panda_net::{NetworkId, NodeId};
@@ -23,6 +23,9 @@ use crate::debouncer::Debouncer;
 use crate::egress::{DispatchError, Egress, StreamType};
 use crate::forge::{Forge, OperationForge};
 use crate::hooks::RepairHook;
+use crate::log_replay::{
+    LogReplayError, LogReplayReport, LogReplaySource, LogReplayTarget, replay_log,
+};
 use crate::network::{Network, NetworkConfig, NetworkError};
 use crate::spaces::repair::{RepairCommandError, RepairTask};
 use crate::spaces::types::{NoBody, SpacesManager, SpacesManagerError};
@@ -761,6 +764,38 @@ impl Node {
         );
 
         Ok((space, rx))
+    }
+
+    /// Replays the messages of one of our logs onto another topic stream or space.
+    ///
+    /// For every operation we've published in the source log a new operation with the same
+    /// message is published in the target, dated with the timestamp of the original. The source
+    /// log is left as it is.
+    ///
+    /// The target is a [`StreamPublisher`], a [`Space`] or, for a space we can not write to yet,
+    /// its [`Outbox`]. Messages are handed over in their encoded form, the message types of source
+    /// and target need to be the same.
+    ///
+    /// Replaying is not idempotent: doing it twice publishes every message twice. To continue an
+    /// earlier replay pass in the sequence number its report ended with as `after`. Nothing is
+    /// replayed twice then, also when the earlier replay failed half-way.
+    ///
+    /// [`Outbox`]: crate::spaces::Outbox
+    pub async fn replay_log(
+        &self,
+        source: LogReplaySource,
+        target: &impl LogReplayTarget,
+        after: Option<SeqNum>,
+    ) -> Result<LogReplayReport, LogReplayError> {
+        replay_log(
+            &self.store,
+            &self.spaces_manager,
+            self.id(),
+            source,
+            target,
+            after,
+        )
+        .await
     }
 
     /// Returns the node identifier (public key).

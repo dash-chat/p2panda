@@ -323,6 +323,7 @@ pub mod egress;
 pub mod event_delivery;
 mod forge;
 mod hooks;
+pub mod log_replay;
 pub mod network;
 pub mod node;
 pub mod operation;

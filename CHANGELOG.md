@@ -17,6 +17,8 @@ Highlights are marked with a pancake 🥞
 - node: Outbox to write messages into a space before joining it, published once write access is given
 - spaces: Wait for write access to a space with `PendingSpace::writable`
 - store: `OutboxStore` to persist messages until they can be published
+- node: Replay the messages of an own log onto another topic stream or space with `Node::replay_log`
+- spaces: Decrypt a stored application message again with `Space::decrypt`
 
 ### Fixed
 
