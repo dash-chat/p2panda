@@ -9,9 +9,9 @@ use p2panda_auth::validation::{
     can_add_member, can_demote_member, can_promote_member, can_remove_member, can_write,
 };
 use p2panda_auth::{Access, AccessLevel};
-use p2panda_core::Hash;
 use p2panda_core::cbor::{EncodeError, encode_cbor};
 use p2panda_core::traits::ShortFormat;
+use p2panda_core::{Hash, Timestamp};
 use p2panda_spaces::{ActorId, MemberId, SpaceId};
 use p2panda_store::{SqliteError, SqliteStore};
 use serde::{Deserialize, Serialize};
@@ -302,6 +302,51 @@ where
         message: M,
         before_send: impl FnOnce(Hash),
     ) -> Result<SpaceFuture, PublishSpaceError> {
+        // TODO: We'll remove custom `M` types in the future, users will only provide bytes on this
+        // level.
+        let body_bytes = encode_cbor(&message)?;
+        self.publish_bytes(&body_bytes, None, before_send).await
+    }
+
+    /// Publishes a message into the space, dated with the given timestamp instead of the current
+    /// time.
+    ///
+    /// This is for a message which was written at an earlier point in time than it can be
+    /// published at, for example before we were a member of the space. The timestamp is claimed
+    /// by the author like any other.
+    #[allow(clippy::result_large_err)]
+    pub async fn publish_at(
+        &self,
+        message: M,
+        timestamp: Timestamp,
+    ) -> Result<SpaceFuture, PublishSpaceError> {
+        let body_bytes = encode_cbor(&message)?;
+        self.publish_bytes(&body_bytes, Some(timestamp), |_| {})
+            .await
+    }
+
+    /// Publishes an already encoded message into the space, dated with the given timestamp.
+    ///
+    /// This is for publishing a message again which was first published somewhere else: its
+    /// bytes arrive in the space exactly as they were written back then. They need to decode as
+    /// the message type of the space.
+    #[allow(clippy::result_large_err)]
+    pub async fn publish_bytes_at(
+        &self,
+        body_bytes: &[u8],
+        timestamp: Timestamp,
+    ) -> Result<SpaceFuture, PublishSpaceError> {
+        self.publish_bytes(body_bytes, Some(timestamp), |_| {})
+            .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn publish_bytes(
+        &self,
+        body_bytes: &[u8],
+        timestamp: Option<Timestamp>,
+        before_send: impl FnOnce(Hash),
+    ) -> Result<SpaceFuture, PublishSpaceError> {
         let members = self.actors().await.map_err(Box::new)?;
 
         can_write(self.inner.me(), &members).map_err(|err| PublishSpaceError::Validation {
@@ -311,16 +356,16 @@ where
 
         self.repair(None).await.map_err(Box::new)?;
 
-        // TODO: We'll remove custom `M` types in the future, users will only provide bytes on this
-        // level.
-        let body_bytes = encode_cbor(&message)?;
-
         // TODO: This should _not_ encrypt the message (yet), instead the processor will deal with
         // it. The only thing we want from here is a marker that this will be encrypted.
         //
         // We could also handle this outside of p2panda-spaces, simply by coming up with an argument
         // in the extensions for the spaces processor in p2panda-stream.
-        let (message, _) = self.inner.publish(&body_bytes).await.map_err(Box::new)?;
+        let published = match timestamp {
+            Some(timestamp) => self.inner.publish_at(body_bytes, timestamp).await,
+            None => self.inner.publish(body_bytes).await,
+        };
+        let (message, _) = published.map_err(Box::new)?;
         let operation = message.into_operation();
         let hash = operation.hash;
         before_send(hash);

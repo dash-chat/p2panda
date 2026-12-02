@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use p2panda_auth::traits::Conditions;
+use p2panda_core::Timestamp;
 use p2panda_encryption::Rng;
 use p2panda_encryption::data_scheme::SecretBundleState;
 use p2panda_encryption::data_scheme::dcgka::DcgkaState;
@@ -43,14 +44,21 @@ impl<S, F> Context<'_, S, F> {
         self.credentials.verifying_key()
     }
 
-    pub async fn forge<C>(&self, args: SpacesArgs<C>) -> Result<F::Message, IdentityError<F, C>>
+    pub async fn forge<C>(
+        &self,
+        args: SpacesArgs<C>,
+        timestamp: Option<Timestamp>,
+    ) -> Result<F::Message, IdentityError<F, C>>
     where
         F: Forge<C>,
         C: Conditions,
     {
         // NOTE: Make sure the forge itself is running within the same transaction, otherwise we'll
         // end up with a deadlock caused by nested transactions.
-        self.forge.forge(args).await.map_err(IdentityError::Forge)
+        self.forge
+            .forge(args, timestamp)
+            .await
+            .map_err(IdentityError::Forge)
     }
 }
 

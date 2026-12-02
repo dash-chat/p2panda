@@ -591,7 +591,10 @@ where
             tx.ctx.rng,
         )?;
 
-        let message = tx.ctx.forge(SpacesArgs::Member(member.clone())).await?;
+        let message = tx
+            .ctx
+            .forge(SpacesArgs::Member(member.clone()), None)
+            .await?;
 
         // Write.
 

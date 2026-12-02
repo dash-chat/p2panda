@@ -12,6 +12,7 @@ Highlights are marked with a pancake 🥞
 ### Added
 
 - node: Define `EventDelivery` traits and types [#1608](https://github.com/p2panda/p2panda/pull/1608)
+- node: Publish a message dated with a given timestamp with `StreamPublisher::publish_at`, `Space::publish_at` and `Space::publish_bytes_at`
 
 ### Changed
 

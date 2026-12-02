@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use p2panda_core::cbor::encode_cbor;
-use p2panda_core::{Hash, Topic, VerifyingKey};
+use p2panda_core::{Hash, Timestamp, Topic, VerifyingKey};
 use p2panda_spaces::SpaceId;
 use p2panda_store::SqliteError;
 use thiserror::Error;
@@ -119,7 +119,17 @@ impl p2panda_spaces::Forge<AuthCapabilities> for OperationForge {
     async fn forge(
         &self,
         args: p2panda_spaces::SpacesArgs<AuthCapabilities>,
+        timestamp: Option<Timestamp>,
     ) -> Result<SpacesMessage, Self::Error> {
+        // Extensions are dated with the current time unless the caller asks for another one.
+        let builder = |log_id: LogId| {
+            let builder = Extensions::builder(log_id);
+            match timestamp {
+                Some(timestamp) => builder.timestamp(timestamp),
+                None => builder,
+            }
+        };
+
         // TODO: Do we need to query graph tips here for causal ordering or is this taken care off
         // by -spaces? If yes, are declaring _all_ dependencies really it's concern or only the ones
         // which are relevant to the spaces protocol?
@@ -135,7 +145,7 @@ impl p2panda_spaces::Forge<AuthCapabilities> for OperationForge {
                 // New member messages are created automatically by a background task.
                 let log_id = member_log_id(crate::forge::Forge::verifying_key(self));
 
-                let extensions = Extensions::builder(log_id).build_space(args.into());
+                let extensions = builder(log_id).build_space(args.into());
 
                 self.create_operation_tx(None, log_id, Some(bytes), extensions)
                     .await?
@@ -146,7 +156,7 @@ impl p2panda_spaces::Forge<AuthCapabilities> for OperationForge {
                 // Every author maintains their own log of control messages _per_ group.
                 let log_id = group_log_id(group_id);
 
-                let extensions = Extensions::builder(log_id).build_space(args.into());
+                let extensions = builder(log_id).build_space(args.into());
 
                 self.create_operation_tx(None, log_id, None, extensions)
                     .await?
@@ -159,7 +169,7 @@ impl p2panda_spaces::Forge<AuthCapabilities> for OperationForge {
                 // Every author maintains their own log of control messages _per_ space.
                 let log_id = space_log_id(space_id);
 
-                let extensions = Extensions::builder(log_id).build_space(args.into());
+                let extensions = builder(log_id).build_space(args.into());
 
                 let topic = Topic::from(space_id);
 
@@ -188,7 +198,7 @@ impl p2panda_spaces::Forge<AuthCapabilities> for OperationForge {
                 // Every author maintains their own log of application messages _per_ space.
                 let log_id = application_log_id(space_id);
 
-                let extensions = Extensions::builder(log_id).build_space(args.into());
+                let extensions = builder(log_id).build_space(args.into());
 
                 // Associate this log with the space id / topic.
                 let topic = Topic::from(space_id);

@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, Stream};
 use p2panda_core::cbor::{EncodeError, encode_cbor};
-use p2panda_core::{Hash, Topic};
+use p2panda_core::{Hash, Timestamp, Topic};
 use p2panda_net::sync::SyncHandle;
 use p2panda_net::utils::ShortFormat;
 use p2panda_sync::protocols::TopicLogSyncEvent;
@@ -143,7 +143,21 @@ where
     /// operations. It is possible to await the processing result which can be useful for some
     /// applications if they want to block UI components etc.
     pub async fn publish(&self, message: M) -> Result<PublishFuture, PublishError> {
-        self.publish_inner(Some(message), false, |_| {}).await
+        self.publish_inner(Some(message), false, None, |_| {}).await
+    }
+
+    /// Publish a message into a topic stream, dated with the given timestamp instead of the
+    /// current time.
+    ///
+    /// This is for a message which was written at an earlier point in time than it can be
+    /// published at. The timestamp is claimed by the author like any other.
+    pub async fn publish_at(
+        &self,
+        message: M,
+        timestamp: Timestamp,
+    ) -> Result<PublishFuture, PublishError> {
+        self.publish_inner(Some(message), false, Some(timestamp), |_| {})
+            .await
     }
 
     /// Publish a message into a topic stream, calling `before_send` with the operation's hash
@@ -157,19 +171,24 @@ where
         message: M,
         before_send: impl FnOnce(Hash),
     ) -> Result<PublishFuture, PublishError> {
-        self.publish_inner(Some(message), false, before_send).await
+        self.publish_inner(Some(message), false, None, before_send)
+            .await
     }
 
     async fn publish_inner(
         &self,
         message: Option<M>,
         prune_flag: bool,
+        timestamp: Option<Timestamp>,
         before_send: impl FnOnce(Hash),
     ) -> Result<PublishFuture, PublishError> {
         // Create, sign and persist operation with given payload.
-        let extensions = Extensions::builder(LogId::from_topic(self.topic()))
-            .prune_flag(prune_flag)
-            .build();
+        let mut extensions =
+            Extensions::builder(LogId::from_topic(self.topic())).prune_flag(prune_flag);
+        if let Some(timestamp) = timestamp {
+            extensions = extensions.timestamp(timestamp);
+        }
+        let extensions = extensions.build();
 
         let body_bytes = match message {
             Some(ref message) => Some(encode_cbor(&message)?),
@@ -211,7 +230,7 @@ where
     /// gets pruned. The prefix is the set of operations in the log's sequence which are causally
     /// "older" / before the point where the prune flag was set.
     pub async fn prune(&self, message: Option<M>) -> Result<PublishFuture, PublishError> {
-        self.publish_inner(message, true, |_| {}).await
+        self.publish_inner(message, true, None, |_| {}).await
     }
 
     /// Import an external source of operations.

@@ -1890,3 +1890,61 @@ mod aux_secrets {
         Ok(())
     }
 }
+
+mod spaces_publish_at {
+    use p2panda::streams::StreamEvent;
+    use p2panda_core::Timestamp;
+    use p2panda_core::cbor::encode_cbor;
+    use p2panda_core::test_utils::setup_logging;
+    use tokio_stream::StreamExt;
+
+    use super::SecretData;
+
+    fn message(content: &str) -> SecretData {
+        SecretData {
+            title: "From the past".to_string(),
+            content: content.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_are_dated_with_the_given_timestamp() -> Result<(), Box<dyn std::error::Error>>
+    {
+        setup_logging();
+
+        let panda = p2panda::builder().offline().spawn().await?;
+        let (space, mut space_rx) = panda.create_space::<SecretData>().await?;
+
+        space
+            .publish_at(message("first"), Timestamp::new(1_000_000))
+            .await?
+            .await?;
+
+        // An already encoded message arrives like one published from its value.
+        let body_bytes = encode_cbor(&message("second"))?;
+        space
+            .publish_bytes_at(&body_bytes, Timestamp::new(2_000_000))
+            .await?
+            .await?;
+
+        let mut received = Vec::new();
+        while received.len() < 2 {
+            let Some(event) = space_rx.next().await else {
+                panic!("unexpected stream closure");
+            };
+            if let StreamEvent::Processed { operation, .. } = event {
+                received.push((operation.timestamp(), operation.message().clone()));
+            }
+        }
+
+        assert_eq!(
+            received,
+            vec![
+                (1_000_000, message("first")),
+                (2_000_000, message("second"))
+            ]
+        );
+
+        Ok(())
+    }
+}

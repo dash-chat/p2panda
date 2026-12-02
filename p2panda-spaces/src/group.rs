@@ -254,7 +254,7 @@ where
             group_action: action,
         };
 
-        let message = ctx.forge(args).await?;
+        let message = ctx.forge(args, None).await?;
 
         let group_message = SpacesMessage::auth(&message);
         let global_groups_y = AuthGroup::<C>::process(global_groups_y, &group_message)

@@ -111,6 +111,34 @@ mod api {
     }
 
     #[tokio::test]
+    async fn publish_at_dates_the_operation() {
+        setup_logging();
+
+        let panda = p2panda::builder().offline().spawn().await.unwrap();
+        let (panda_tx, mut panda_rx) = panda.stream::<String>(Topic::random()).await.unwrap();
+
+        panda_tx
+            .publish_at(
+                "From the past".into(),
+                p2panda_core::Timestamp::new(1_000_000),
+            )
+            .await
+            .unwrap();
+
+        let mut received: Option<ProcessedOperation<String>> = None;
+        while let Some(event) = panda_rx.next().await {
+            if let StreamEvent::Processed { operation, .. } = event {
+                received = Some(operation);
+                break;
+            }
+        }
+
+        let received = received.expect("locally published operation is processed");
+        assert_eq!(received.message(), &"From the past".to_string());
+        assert_eq!(received.timestamp(), 1_000_000);
+    }
+
+    #[tokio::test]
     async fn publish_with_reports_hash_before_sending() {
         setup_logging();
 

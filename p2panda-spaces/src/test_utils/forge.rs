@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use p2panda_core::{Header, SigningKey, VerifyingKey};
+use p2panda_core::{Header, SigningKey, Timestamp, VerifyingKey};
 use p2panda_store::logs::LogStore;
 use p2panda_store::operations::OperationStore;
 use p2panda_store::{SqliteError, SqliteStore};
@@ -32,7 +32,12 @@ impl Forge<TestConditions> for TestForge {
         self.signing_key.verifying_key()
     }
 
-    async fn forge(&self, args: SpacesArgs<TestConditions>) -> Result<Self::Message, Self::Error> {
+    async fn forge(
+        &self,
+        args: SpacesArgs<TestConditions>,
+        // Test messages carry no timestamp.
+        _timestamp: Option<Timestamp>,
+    ) -> Result<Self::Message, Self::Error> {
         // Yield, so concurrent callers can interleave for `concurrent_adds` test.
         tokio::task::yield_now().await;
 
