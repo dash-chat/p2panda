@@ -55,6 +55,10 @@ impl Credentials {
         }))
     }
 
+    pub fn signing_key(&self) -> SigningKey {
+        self.0.signing_key.clone()
+    }
+
     pub fn verifying_key(&self) -> VerifyingKey {
         self.0.signing_key.verifying_key()
     }
