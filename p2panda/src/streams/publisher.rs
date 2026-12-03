@@ -162,17 +162,22 @@ where
             .await
     }
 
-    /// Like [`publish_with`](Self::publish_with), into the given log of the topic instead of
-    /// its default one.
+    /// Like [`publish_with`](Self::publish_with), into the "sub-log" of the topic at `path`
+    /// instead of its default log.
     ///
-    /// A topic can hold any number of logs per author. This allows an application to keep
-    /// messages of different kinds apart and to prune each of these logs independently.
-    pub async fn publish_to_log_with(
+    /// Every path of a topic is an own log per author, see [`LogId::from_topic_and_path`]. This
+    /// allows an application to keep messages of different kinds apart and to prune each of
+    /// these logs independently.
+    ///
+    /// The path does not travel with the operation yet, see
+    /// <https://github.com/p2panda/p2panda/issues/1214>.
+    pub async fn publish_to_path_with(
         &self,
-        log_id: LogId,
+        path: &str,
         message: M,
         before_send: impl FnOnce(Hash),
     ) -> Result<PublishFuture, PublishError> {
+        let log_id = LogId::from_topic_and_path(self.topic(), path);
         self.publish_inner(log_id, Some(message), false, before_send)
             .await
     }
@@ -235,12 +240,14 @@ where
             .await
     }
 
-    /// Like [`prune`](Self::prune), for the given log of the topic instead of its default one.
-    pub async fn prune_log(
+    /// Like [`prune`](Self::prune), for the "sub-log" of the topic at `path` instead of its
+    /// default log.
+    pub async fn prune_path(
         &self,
-        log_id: LogId,
+        path: &str,
         message: Option<M>,
     ) -> Result<PublishFuture, PublishError> {
+        let log_id = LogId::from_topic_and_path(self.topic(), path);
         self.publish_inner(log_id, message, true, |_| {}).await
     }
 

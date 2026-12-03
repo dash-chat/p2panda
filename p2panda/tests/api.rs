@@ -136,22 +136,22 @@ mod api {
     }
 
     #[tokio::test]
-    async fn publish_to_log_keeps_logs_apart() {
+    async fn publish_to_path_keeps_logs_apart() {
         setup_logging();
 
         let topic = Topic::random();
-        let other_log = LogId::digest(b"other log");
+        let other_log = LogId::from_topic_and_path(topic, "/other");
         let panda = p2panda::builder().offline().spawn().await.unwrap();
         let (panda_tx, mut panda_rx) = panda.stream::<String>(topic).await.unwrap();
 
         panda_tx.publish("default".into()).await.unwrap();
         panda_tx
-            .publish_to_log_with(other_log, "other".into(), |_| {})
+            .publish_to_path_with("/other", "other".into(), |_| {})
             .await
             .unwrap();
-        // Pruning the other log leaves the default one alone.
+        // Pruning the other path leaves the default one alone.
         panda_tx
-            .prune_log(other_log, Some("pruned".into()))
+            .prune_path("/other", Some("pruned".into()))
             .await
             .unwrap();
         panda_tx.publish("default again".into()).await.unwrap();

@@ -831,6 +831,16 @@ impl LogId {
         LogId(Hash::digest(topic.as_bytes()))
     }
 
+    /// Derive the log id of a "sub-log" of a topic, declared by a path.
+    ///
+    /// Every path gives an own log, so one author can keep any number of logs in a topic. The
+    /// empty path is the topic's default log, as derived by [`LogId::from_topic`].
+    pub fn from_topic_and_path(topic: Topic, path: &str) -> Self {
+        LogId(Hash::digest(
+            &[topic.as_bytes().as_slice(), path.as_bytes()].concat(),
+        ))
+    }
+
     pub fn as_bytes(&self) -> &[u8; HASH_LEN] {
         self.0.as_bytes()
     }
@@ -853,6 +863,22 @@ mod tests {
         BasicExtensions, EXTENSIONS_VERSION, Extensions, ExtensionsVariantV1, LogId,
         SpaceExtensions, SpacesHeaderArgs,
     };
+
+    #[test]
+    fn derive_from_topic_and_path() {
+        let topic = Topic::random();
+        let images = LogId::from_topic_and_path(topic, "/images");
+        assert_eq!(images, LogId::from_topic_and_path(topic, "/images"));
+        assert_ne!(images, LogId::from_topic_and_path(topic, "/texts"));
+        assert_ne!(
+            images,
+            LogId::from_topic_and_path(Topic::random(), "/images")
+        );
+        assert_eq!(
+            LogId::from_topic_and_path(topic, ""),
+            LogId::from_topic(topic)
+        );
+    }
 
     #[test]
     fn derive_from_topic() {
