@@ -12,6 +12,11 @@ use sqlx::{Sqlite, migrate};
 use thiserror::Error;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
+/// A database file can be open in several processes at once (on iOS an app and its push
+/// extension share one), and a backlog being ingested in the other one can outlast the 5 seconds
+/// sqlx waits by default.
+const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Creates the SQLite database if it doesn't already exist.
 pub async fn create_database(url: &str) -> Result<(), SqliteError> {
     if !Sqlite::database_exists(url).await? {
@@ -33,9 +38,11 @@ pub async fn connection_pool(
     url: &str,
     max_connections: u32,
 ) -> Result<sqlx::SqlitePool, SqliteError> {
+    let connection_opts = SqliteConnectOptions::from_str(url)?.busy_timeout(DEFAULT_BUSY_TIMEOUT);
+
     let pool: sqlx::SqlitePool = SqlitePoolOptions::new()
         .max_connections(max_connections)
-        .connect(url)
+        .connect_with(connection_opts)
         .await?;
     Ok(pool)
 }
@@ -79,7 +86,7 @@ impl Default for SqliteStoreBuilder {
             max_lifetime: Some(Duration::from_mins(30)),
             create_database: true,
             run_migrations: true,
-            busy_timeout: Duration::from_secs(5),
+            busy_timeout: DEFAULT_BUSY_TIMEOUT,
         }
     }
 }
@@ -168,7 +175,7 @@ impl SqliteStoreBuilder {
     /// Sets a timeout value to wait when the database is locked, before returning a busy timeout
     /// error.
     ///
-    /// Defaults to 5 seconds.
+    /// Defaults to 10 seconds.
     pub fn busy_timeout(mut self, duration: impl Into<Duration>) -> Self {
         self.busy_timeout = duration.into();
         self
@@ -531,7 +538,7 @@ mod tests {
     use tokio::pin;
 
     use crate::SqliteStoreBuilder;
-    use crate::sqlite::{SqliteError, SqliteStore};
+    use crate::sqlite::{SqliteError, SqliteStore, connection_pool};
     use crate::traits::Transaction;
 
     #[tokio::test]
@@ -706,6 +713,22 @@ mod tests {
 
         // Make sure we give pool 2 the time it needs to finish.
         handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn waits_ten_seconds_for_a_busy_database_by_default() {
+        let busy_timeout_ms = async |pool: &sqlx::SqlitePool| -> i64 {
+            query_scalar("PRAGMA busy_timeout")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        };
+
+        let store = SqliteStoreBuilder::memory().build().await.unwrap();
+        assert_eq!(busy_timeout_ms(store.pool()).await, 10_000);
+
+        let pool = connection_pool("sqlite::memory:", 1).await.unwrap();
+        assert_eq!(busy_timeout_ms(&pool).await, 10_000);
     }
 
     #[tokio::test]
