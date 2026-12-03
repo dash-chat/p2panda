@@ -217,8 +217,16 @@ pub enum MemberError {
 
 /// Background task to automatically publish a new member message into all currently active space
 /// streams if the associated key bundle is about to expire.
-#[derive(Clone, Debug)]
-pub struct KeyBundleTask;
+#[derive(Debug)]
+pub struct KeyBundleTask {
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for KeyBundleTask {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
 
 impl KeyBundleTask {
     /// Spawns key bundle background task.
@@ -248,16 +256,12 @@ impl KeyBundleTask {
 
         let ready_signal = Arc::new(Notify::new());
 
-        {
-            let ready_signal = ready_signal.clone();
-
-            tokio::spawn(renew_expired_key_bundles(
-                manager,
-                egress_handle,
-                ready_signal,
-                frequency,
-            ));
-        }
+        let handle = tokio::spawn(renew_expired_key_bundles(
+            manager,
+            egress_handle,
+            ready_signal.clone(),
+            frequency,
+        ));
 
         // Wait until we've received a "ready" signal from the internal task. Like this we can
         // assure to only return when we know that at least one valid key bundle is already in the
@@ -268,7 +272,7 @@ impl KeyBundleTask {
         // one valid key bundle should be available.
         ready_signal.notified().await;
 
-        Self
+        Self { handle }
     }
 }
 
