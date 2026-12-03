@@ -423,3 +423,55 @@ impl<L, E, TP> PartialEq for Event<L, E, TP> {
 }
 
 impl<L, E, TP> Eq for Event<L, E, TP> {}
+
+#[cfg(test)]
+mod tests {
+    use p2panda_auth::group::GroupAction;
+    use p2panda_core::test_utils::TestLog;
+    use p2panda_core::{Hash, PruneFlag, SigningKey, Topic};
+    use p2panda_stream::groups::GroupsProcessorArgs;
+    use p2panda_stream::orderer::{OrdererArgs, OrdererMetadata};
+
+    use crate::operation::LogId;
+    use crate::spaces::types::SpacesArgs;
+    use crate::streams::Source;
+
+    use super::Event;
+
+    #[test]
+    fn groups_args_survive_being_held_back_by_the_orderer() {
+        let topic = Topic::random();
+        let group_id = SigningKey::generate().verifying_key();
+        let dependency = Hash::digest(b"create group");
+        let operation = TestLog::new().operation(b"group control message", ());
+
+        let event = Event::<LogId, (), Topic>::new(
+            operation.clone(),
+            Source::Egress,
+            LogId::from_topic(topic),
+            topic,
+            PruneFlag::default(),
+            Some(SpacesArgs::Group {
+                group_id,
+                group_action: GroupAction::Create {
+                    initial_members: vec![],
+                },
+                auth_dependencies: vec![dependency],
+            }),
+            None,
+        );
+
+        // What the orderer does with an operation it buffered for a missing dependency.
+        let released = Event::from_operation(operation, event.metadata());
+
+        assert!(matches!(
+            &released.groups_args,
+            GroupsProcessorArgs::Process { message }
+                if message.group_id == group_id && message.dependencies == vec![dependency]
+        ));
+        assert!(matches!(
+            &released.orderer_args,
+            OrdererArgs::Process { dependencies } if dependencies == &vec![dependency]
+        ));
+    }
+}
