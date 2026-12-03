@@ -844,6 +844,16 @@ impl LogId {
     pub fn as_bytes(&self) -> &[u8; HASH_LEN] {
         self.0.as_bytes()
     }
+
+    pub fn to_hex(&self) -> String {
+        self.0.to_hex()
+    }
+}
+
+impl std::fmt::Display for LogId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.to_hex())
+    }
 }
 
 impl From<Hash> for LogId {
@@ -885,6 +895,14 @@ mod tests {
         let topic = Topic::random();
         let log_id = LogId::from_topic(topic);
         assert_ne!(topic.as_bytes(), log_id.as_bytes());
+    }
+
+    #[test]
+    fn displays_as_hex() {
+        let hash = Hash::digest(b"log");
+        let log_id = LogId::from(hash);
+        assert_eq!(log_id.to_hex(), hash.to_hex());
+        assert_eq!(log_id.to_string(), hash.to_hex());
     }
 
     #[test]
