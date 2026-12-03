@@ -136,6 +136,47 @@ mod api {
     }
 
     #[tokio::test]
+    async fn publish_to_log_keeps_logs_apart() {
+        setup_logging();
+
+        let topic = Topic::random();
+        let other_log = LogId::digest(b"other log");
+        let panda = p2panda::builder().offline().spawn().await.unwrap();
+        let (panda_tx, mut panda_rx) = panda.stream::<String>(topic).await.unwrap();
+
+        panda_tx.publish("default".into()).await.unwrap();
+        panda_tx
+            .publish_to_log_with(other_log, "other".into(), |_| {})
+            .await
+            .unwrap();
+        // Pruning the other log leaves the default one alone.
+        panda_tx
+            .prune_log(other_log, Some("pruned".into()))
+            .await
+            .unwrap();
+        panda_tx.publish("default again".into()).await.unwrap();
+
+        let mut seen = Vec::new();
+        while seen.len() < 4 {
+            if let Some(StreamEvent::Processed { operation, .. }) = panda_rx.next().await {
+                let header = operation.processed().header();
+                seen.push((header.extensions.log_id(), header.seq_num));
+            }
+        }
+
+        let default_log = LogId::from_topic(topic);
+        assert_eq!(
+            seen,
+            vec![
+                (default_log, 0),
+                (other_log, 0),
+                (other_log, 1),
+                (default_log, 1)
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn offline_node_rejects_network_config() {
         let relay_url: RelayUrl = "https://my.relay.link".parse().unwrap();
 

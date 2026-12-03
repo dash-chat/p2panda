@@ -143,7 +143,8 @@ where
     /// operations. It is possible to await the processing result which can be useful for some
     /// applications if they want to block UI components etc.
     pub async fn publish(&self, message: M) -> Result<PublishFuture, PublishError> {
-        self.publish_inner(Some(message), false, |_| {}).await
+        self.publish_inner(self.default_log_id(), Some(message), false, |_| {})
+            .await
     }
 
     /// Publish a message into a topic stream, calling `before_send` with the operation's hash
@@ -157,19 +158,38 @@ where
         message: M,
         before_send: impl FnOnce(Hash),
     ) -> Result<PublishFuture, PublishError> {
-        self.publish_inner(Some(message), false, before_send).await
+        self.publish_inner(self.default_log_id(), Some(message), false, before_send)
+            .await
+    }
+
+    /// Like [`publish_with`](Self::publish_with), into the given log of the topic instead of
+    /// its default one.
+    ///
+    /// A topic can hold any number of logs per author. This allows an application to keep
+    /// messages of different kinds apart and to prune each of these logs independently.
+    pub async fn publish_to_log_with(
+        &self,
+        log_id: LogId,
+        message: M,
+        before_send: impl FnOnce(Hash),
+    ) -> Result<PublishFuture, PublishError> {
+        self.publish_inner(log_id, Some(message), false, before_send)
+            .await
+    }
+
+    fn default_log_id(&self) -> LogId {
+        LogId::from_topic(self.topic())
     }
 
     async fn publish_inner(
         &self,
+        log_id: LogId,
         message: Option<M>,
         prune_flag: bool,
         before_send: impl FnOnce(Hash),
     ) -> Result<PublishFuture, PublishError> {
         // Create, sign and persist operation with given payload.
-        let extensions = Extensions::builder(LogId::from_topic(self.topic()))
-            .prune_flag(prune_flag)
-            .build();
+        let extensions = Extensions::builder(log_id).prune_flag(prune_flag).build();
 
         let body_bytes = match message {
             Some(ref message) => Some(encode_cbor(&message)?),
@@ -211,7 +231,17 @@ where
     /// gets pruned. The prefix is the set of operations in the log's sequence which are causally
     /// "older" / before the point where the prune flag was set.
     pub async fn prune(&self, message: Option<M>) -> Result<PublishFuture, PublishError> {
-        self.publish_inner(message, true, |_| {}).await
+        self.publish_inner(self.default_log_id(), message, true, |_| {})
+            .await
+    }
+
+    /// Like [`prune`](Self::prune), for the given log of the topic instead of its default one.
+    pub async fn prune_log(
+        &self,
+        log_id: LogId,
+        message: Option<M>,
+    ) -> Result<PublishFuture, PublishError> {
+        self.publish_inner(log_id, message, true, |_| {}).await
     }
 
     /// Import an external source of operations.
