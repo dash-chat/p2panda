@@ -103,6 +103,7 @@ enum SyncBehaviour {
     Panic,
     Error,
     Wait,
+    Finish,
 }
 
 #[derive(Debug)]
@@ -128,6 +129,7 @@ impl Protocol for FailingSyncProtocol {
         match self.behaviour {
             SyncBehaviour::Panic => panic!(),
             SyncBehaviour::Error => return Err(SyncError::UnexpectedFailure),
+            SyncBehaviour::Finish => return Ok(()),
             SyncBehaviour::Wait => {
                 while let Some(_) = stream.next().await {}
                 return Err(SyncError::UnexpectedFailure);
@@ -434,6 +436,70 @@ async fn initiating_after_ending_sync_starts_a_new_session() {
             })))
         ),
         "no new session after ending sync: {second:#?}"
+    );
+
+    alice.shutdown();
+    bob.shutdown();
+}
+
+#[tokio::test]
+async fn a_session_that_finishes_is_forgotten() {
+    setup_logging();
+
+    let topic = [0; 32].into();
+
+    let mut bob = FailingNode::spawn(
+        random(),
+        vec![],
+        FailingSessionBuilder::new(SyncBehaviour::Finish),
+    )
+    .await;
+    let alice = FailingNode::spawn(
+        random(),
+        vec![bob.args.node_info()],
+        FailingSessionBuilder::new(SyncBehaviour::Finish),
+    )
+    .await;
+
+    let alice_handle = {
+        let manager_ref = call!(alice.sync_ref, ToSyncManager::Create, topic, true).unwrap();
+        SyncHandle::new(topic, alice.sync_ref.clone(), manager_ref)
+    };
+    let mut alice_subscription = alice_handle.subscribe().await.unwrap();
+
+    let _bob_handle = {
+        let manager_ref = call!(bob.sync_ref, ToSyncManager::Create, topic, true).unwrap();
+        SyncHandle::new(topic, bob.sync_ref.clone(), manager_ref)
+    };
+
+    alice_handle.initiate_session(bob.node_id());
+    let first = alice_subscription.next().await.unwrap();
+    assert!(
+        matches!(
+            first,
+            Ok(FromSync {
+                event: DummySyncEvent::SessionCreated,
+                ..
+            })
+        ),
+        "{first:#?}"
+    );
+
+    // Long enough for the protocol to finish on both sides.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // A session the manager still held would count as running and be skipped as a duplicate.
+    alice_handle.initiate_session(bob.node_id());
+    let second = tokio::time::timeout(Duration::from_secs(2), alice_subscription.next()).await;
+    assert!(
+        matches!(
+            second,
+            Ok(Some(Ok(FromSync {
+                event: DummySyncEvent::SessionCreated,
+                ..
+            })))
+        ),
+        "the manager still holds a session whose protocol finished: {second:#?}"
     );
 
     alice.shutdown();
