@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::borrow::Borrow;
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::marker::PhantomData;
+use std::sync::Mutex;
 
 use p2panda_auth::group;
 use p2panda_auth::traits::{Conditions, Operation as AuthOperationTrait};
@@ -44,7 +44,7 @@ pub struct Groups<S, T, C> {
     store: S,
     state_id: Hash,
     notify: Notify,
-    queue: RefCell<VecDeque<(T, GroupsResult)>>,
+    queue: Mutex<VecDeque<(T, GroupsResult)>>,
     _marker: PhantomData<C>,
 }
 
@@ -57,7 +57,7 @@ where
             store,
             state_id,
             notify: Notify::new(),
-            queue: RefCell::new(VecDeque::new()),
+            queue: Mutex::new(VecDeque::new()),
             _marker: PhantomData,
         }
     }
@@ -129,7 +129,10 @@ where
             (input, GroupsResult::Noop)
         };
 
-        self.queue.borrow_mut().push_back(result);
+        self.queue
+            .lock()
+            .expect("queue lock poisoned")
+            .push_back(result);
         self.notify.notify_one(); // Wake up any pending recv.
 
         Ok(())
@@ -137,7 +140,7 @@ where
 
     async fn next(&self) -> Result<Self::Output, Self::Error> {
         loop {
-            if let Some(item) = self.queue.borrow_mut().pop_front() {
+            if let Some(item) = self.queue.lock().expect("queue lock poisoned").pop_front() {
                 return Ok(item);
             }
 
@@ -252,6 +255,12 @@ mod tests {
         fn borrow(&self) -> &GroupsProcessorArgs<()> {
             &self.groups_args
         }
+    }
+
+    #[test]
+    fn shareable_between_threads() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<Groups>();
     }
 
     #[tokio::test]
