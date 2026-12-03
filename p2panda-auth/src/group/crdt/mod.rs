@@ -57,6 +57,9 @@ where
     #[error("attempted to add group {0} with manage access")]
     ManagerGroupsNotAllowed(ID),
 
+    #[error("non-create operations must have dependencies")]
+    NonCreateMissingDependencies(ID, OP),
+
     #[error("resolver error: {0}")]
     Resolver(String),
 }
@@ -676,6 +679,14 @@ where
         y: &GroupCrdtState<ID, OP, M, C>,
         operation: &M,
     ) -> Result<(), GroupCrdtError<ID, OP>> {
+        // All non-create operations should have dependencies.
+        if !operation.action().is_create() && operation.dependencies().is_empty() {
+            return Err(GroupCrdtError::NonCreateMissingDependencies(
+                operation.group_id(),
+                operation.id(),
+            ));
+        }
+
         // Adding a group as a manager of another group is currently not
         // supported.
         //
@@ -817,9 +828,15 @@ where
     let members_y = if action.is_create() {
         GroupMembersState::default()
     } else {
-        groups_y
-            .remove(&group_id)
-            .expect("group already present in states map")
+        match groups_y.remove(&group_id) {
+            Some(y) => y,
+            None => {
+                return StateChangeResult::Error {
+                    state: groups_y,
+                    error: GroupMembershipError::MissingGroup(format!("{group_id:?}")),
+                };
+            }
+        }
     };
 
     if filter.contains(&id) {
@@ -1050,6 +1067,70 @@ pub(crate) mod tests {
         let mut members = y_i.members(G1);
         members.sort();
         assert_eq!(members, vec![]);
+    }
+
+    #[test]
+    fn non_create_operation_without_dependencies() {
+        let y = TestGroupState::new();
+
+        let op1 = create_group(
+            ALICE,
+            0,
+            G1,
+            vec![(GroupMember::Individual(ALICE), Access::manage())],
+            vec![],
+        );
+        let y_i = TestGroup::process(y.clone(), &op1).unwrap();
+
+        let op2 = add_member(
+            ALICE,
+            1,
+            G1,
+            GroupMember::Individual(BOB),
+            Access::read(),
+            vec![],
+        );
+
+        // On a group we know, and on one we have never heard of.
+        assert!(matches!(
+            TestGroup::process(y_i, &op2),
+            Err(GroupCrdtError::NonCreateMissingDependencies(G1, 1))
+        ));
+        assert!(matches!(
+            TestGroup::process(y, &op2),
+            Err(GroupCrdtError::NonCreateMissingDependencies(G1, 1))
+        ));
+    }
+
+    #[test]
+    fn non_create_operation_for_missing_group() {
+        let y = TestGroupState::new();
+
+        let op1 = create_group(
+            ALICE,
+            0,
+            G1,
+            vec![(GroupMember::Individual(ALICE), Access::manage())],
+            vec![],
+        );
+        let y_i = TestGroup::process(y, &op1).unwrap();
+
+        // The dependency exists, but belongs to another group: G2 was never created.
+        let op2 = add_member(
+            ALICE,
+            1,
+            G2,
+            GroupMember::Individual(BOB),
+            Access::read(),
+            vec![op1.id()],
+        );
+        assert!(matches!(
+            TestGroup::process(y_i, &op2),
+            Err(GroupCrdtError::StateChangeError(
+                1,
+                GroupMembershipError::MissingGroup(_)
+            ))
+        ));
     }
 
     #[test]
