@@ -702,3 +702,57 @@ mod tests {
         assert_eq!(expected_hashes.len(), 0);
     }
 }
+
+#[cfg(test)]
+mod publish_never_hangs {
+    use std::time::Duration;
+
+    use p2panda_core::test_utils::TestLog;
+    use p2panda_core::{Hash, PruneFlag, Topic};
+    use p2panda_spaces::Config;
+    use p2panda_store::SqliteStore;
+    use p2panda_stream::hooks::ProcessorHooksList;
+
+    use crate::credentials::Credentials;
+    use crate::forge::OperationForge;
+    use crate::operation::LogId;
+    use crate::processor::TaskTracker;
+    use crate::spaces::spaces_manager;
+    use crate::streams::Source;
+
+    use super::{Event, Pipeline};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_published_operation_finishes_processing() {
+        let store = SqliteStore::temporary().await;
+        let credentials = Credentials::generate();
+        let forge = OperationForge::new(credentials.clone(), store.clone());
+        let spaces_manager =
+            spaces_manager(forge, credentials, store.clone(), Config::default()).unwrap();
+        let pipeline = Pipeline::<LogId, (), Topic>::new(
+            Hash::from([0; 32]),
+            store,
+            TaskTracker::new(),
+            spaces_manager,
+            ProcessorHooksList::new(),
+        );
+        let log = TestLog::new();
+        let topic = Topic::random();
+
+        for i in 0..100_000 {
+            let operation = log.operation(b"read up to here", ());
+            let event = Event::new(
+                operation,
+                Source::LocalStore,
+                LogId::from_topic(topic),
+                topic,
+                PruneFlag::default(),
+                None,
+                None,
+            );
+            let processed =
+                tokio::time::timeout(Duration::from_secs(5), pipeline.process(event)).await;
+            assert!(processed.is_ok(), "publish #{i} never finished processing");
+        }
+    }
+}
