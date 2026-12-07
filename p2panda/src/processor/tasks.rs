@@ -204,3 +204,52 @@ mod tests {
         assert_eq!(result, "yay, we did it".to_string());
     }
 }
+
+#[cfg(test)]
+mod lost_wakeup {
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    use super::TaskTracker;
+
+    #[test]
+    fn ready_never_misses_a_concurrent_mark_as_done() {
+        let caller = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let marker = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let (tx, rx) = std::sync::mpsc::channel::<TaskTracker<u32, usize>>();
+        let marker_barrier = barrier.clone();
+        let marker_thread = std::thread::spawn(move || {
+            while let Ok(tasks) = rx.recv() {
+                marker_barrier.wait();
+                marker.block_on(tasks.mark_as_done(1, 7));
+            }
+        });
+        let mut lost = None;
+        for i in 0..5_000_000 {
+            let tasks = TaskTracker::<u32, usize>::new();
+            let task = caller.block_on(tasks.track(1));
+            tx.send(tasks.clone()).unwrap();
+            barrier.wait();
+            let result = caller.block_on(async {
+                tokio::time::timeout(Duration::from_secs(1), task.ready()).await
+            });
+            if result.is_err() {
+                lost = Some(i);
+                break;
+            }
+        }
+        drop(tx);
+        marker_thread.join().unwrap();
+        assert_eq!(
+            lost, None,
+            "Task::ready hung although the task was marked as done"
+        );
+    }
+}
